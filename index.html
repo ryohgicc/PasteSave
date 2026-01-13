@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>粘贴图片并保存到下载文件夹</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; background: #111; color: #eee; display: grid; place-items: center; min-height: 100vh; }
+    .container { width: 100%; max-width: 720px; padding: 24px; }
+    .card { border: 1px solid #333; border-radius: 12px; padding: 24px; background: #1a1a1a; }
+    .title { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+    .desc { color: #aaa; margin-bottom: 16px; }
+    .dropzone { border: 2px dashed #444; border-radius: 12px; padding: 32px; text-align: center; color: #bbb; transition: border-color .2s, background-color .2s; }
+    .dropzone.active { border-color: #4da3ff; background-color: #0d1b2a; }
+    .preview { margin-top: 16px; display: none; }
+    .preview img { max-width: 100%; border-radius: 8px; }
+    .status { margin-top: 12px; font-size: 14px; color: #8fd3ff; display: none; }
+    .footer { margin-top: 16px; font-size: 12px; color: #777; text-align: center; }
+    button { appearance: none; border: 1px solid #3a3a3a; background: #222; color: #eee; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+    button:hover { border-color: #4da3ff; }
+    .namebar { display: grid; gap: 8px; margin-top: 12px; }
+    .namebar label { font-size: 13px; color: #bbb; }
+    .namebar input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #3a3a3a; background: #111; color: #eee; outline: none; }
+    .namebar input:focus { border-color: #4da3ff; }
+    .namebar .hint { font-size: 12px; color: #777; }
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 9999; }
+    .modal { width: 92vw; max-width: 420px; background: #181818; border: 1px solid #333; border-radius: 12px; padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+    .modal-title { font-size: 16px; font-weight: 600; margin-bottom: 10px; }
+    .modal input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #3a3a3a; background: #111; color: #eee; outline: none; }
+    .modal input:focus { border-color: #4da3ff; }
+    .modal-actions { display: flex; gap: 10px; margin-top: 12px; justify-content: flex-end; }
+    .modal-actions button.primary { border-color: #4da3ff; background: #1b2838; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="title">粘贴图片并自动保存</div>
+      <div class="desc">将图片复制到剪贴板后，直接在此网页按下粘贴（Command/Control + V）。会提示你输入文件名，并自动保存到系统的下载文件夹。</div>
+      <div class="namebar">
+        <label for="staticFilename">文件名（可选）</label>
+        <input id="staticFilename" type="text" placeholder="例如：我的图片.png" autocomplete="off" spellcheck="false">
+        <div class="hint">在此输入后，粘贴时将直接使用该名称保存；为空则弹窗询问。</div>
+      </div>
+      <div id="dropzone" class="dropzone">在此处按下粘贴以保存图片</div>
+      <div id="preview" class="preview">
+        <img id="previewImg" alt="预览">
+      </div>
+      <div id="status" class="status"></div>
+      <div class="footer">
+        如果浏览器弹窗提示，请允许下载。
+        <button id="pasteBtn" type="button">无法粘贴？点我聚焦</button>
+      </div>
+    </div>
+  </div>
+  <div id="modalOverlay" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div id="modalTitle" class="modal-title">输入要保存的文件名</div>
+      <input id="filenameInput" type="text" placeholder="例如：我的图片.png" autocomplete="off" spellcheck="false">
+      <div class="modal-actions">
+        <button id="cancelBtn" type="button">取消</button>
+        <button id="confirmBtn" class="primary" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    const dropzone = document.getElementById('dropzone');
+    const pasteBtn = document.getElementById('pasteBtn');
+    const preview = document.getElementById('preview');
+    const previewImg = document.getElementById('previewImg');
+    const statusEl = document.getElementById('status');
+    const modalOverlay = document.getElementById('modalOverlay');
+    const filenameInput = document.getElementById('filenameInput');
+    const confirmBtn = document.getElementById('confirmBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const staticFilename = document.getElementById('staticFilename');
+    let pendingBlob = null;
+    let pendingExt = 'png';
+    const STORAGE_KEY = 'pastesave.filename';
+
+    function mimeToExt(type) {
+      const map = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg' };
+      return map[type] || 'png';
+    }
+
+    function ensureFilename(base, ext) {
+      const b = (base || '').trim();
+      if (!b) return null;
+      const hasExt = /\.[a-z0-9]+$/i.test(b);
+      if (hasExt) return b;
+      return `${b}.${ext}`;
+    }
+
+    function suggestName(ext) {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const name = `图片_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+      return name;
+    }
+
+    function openModal(defaultName) {
+      modalOverlay.hidden = false;
+      filenameInput.value = defaultName || '';
+      requestAnimationFrame(() => filenameInput.focus({ preventScroll: true }));
+    }
+
+    function closeModal() {
+      modalOverlay.hidden = true;
+    }
+
+    function doDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      previewImg.src = url;
+      preview.style.display = 'block';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      statusEl.style.display = 'block';
+      statusEl.textContent = `已保存：${filename}（请在下载文件夹查看）`;
+    }
+
+    async function handlePaste(event) {
+      const cd = event.clipboardData;
+      if (!cd || !cd.items || !cd.items.length) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = '未检测到剪贴板图片';
+        return;
+      }
+      const items = Array.from(cd.items);
+      const imgItem = items.find(i => i.type && i.type.startsWith('image/'));
+      if (!imgItem) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = '剪贴板中没有图片';
+        return;
+      }
+      const file = imgItem.getAsFile();
+      const blob = file || imgItem.getAsBlob();
+      if (!blob) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = '无法读取图片数据';
+        return;
+      }
+      const type = blob.type || 'image/png';
+      pendingExt = mimeToExt(type);
+      pendingBlob = blob;
+      const preset = (staticFilename.value || '').trim();
+      if (preset) {
+        const filename = ensureFilename(preset, pendingExt);
+        doDownload(pendingBlob, filename);
+        pendingBlob = null;
+        return;
+      }
+      openModal(suggestName(pendingExt));
+    }
+
+    window.addEventListener('paste', handlePaste);
+    pasteBtn.addEventListener('click', () => dropzone.focus());
+    dropzone.tabIndex = 0;
+    dropzone.addEventListener('focus', () => dropzone.classList.add('active'));
+    dropzone.addEventListener('blur', () => dropzone.classList.remove('active'));
+    confirmBtn.addEventListener('click', () => {
+      const filename = ensureFilename(filenameInput.value, pendingExt);
+      if (!filename || !pendingBlob) return;
+      closeModal();
+      doDownload(pendingBlob, filename);
+      pendingBlob = null;
+    });
+    cancelBtn.addEventListener('click', () => {
+      closeModal();
+      pendingBlob = null;
+    });
+    filenameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') confirmBtn.click();
+      if (e.key === 'Escape') cancelBtn.click();
+    });
+    function loadSavedName() {
+      const v = localStorage.getItem(STORAGE_KEY) || '';
+      staticFilename.value = v;
+    }
+    function saveName() {
+      localStorage.setItem(STORAGE_KEY, (staticFilename.value || '').trim());
+    }
+    staticFilename.addEventListener('input', saveName);
+    loadSavedName();
+  </script>
+</body>
+</html>
